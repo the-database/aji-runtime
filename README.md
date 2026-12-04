@@ -2,8 +2,8 @@
 
 The per-user store of runtime and model packs that libaji apps share (MangaJaNaiCLI, yosh's
 upscaling add-on; later MangaJaNai GUI, VideoJaNai and mpv-AnimeJaNai). Each NVIDIA TensorRT
-runtime, per-GPU builder pack, TensorRT-RTX runtime and model set is downloaded and stored
-**once per user**, and every installed app records the packs it uses. A pack is deleted when no
+runtime, per-GPU builder pack, TensorRT-RTX runtime, Qualcomm QNN runtime (Android) and model set
+is downloaded and stored **once per user**, and every installed app records the packs it uses. A pack is deleted when no
 installed app uses it any more.
 
 Design: `plans/shared-runtime-packs.md` in the-database/animejan.ai.
@@ -66,7 +66,8 @@ its settings file changes it with `use` instead.
 
 ```
 aji-runtime ensure --app-id ID [--per-copy] --app-path EXE --index URL|FILE --index-sha256 HEX
-                   [--want trt,trtrtx,PACK...] [--gpus auto|none|smNN,...] [--aji-dir DIR]
+                   [--want trt,trtrtx,qnn,PACK...] [--gpus auto|none|smNN,...] [--htp vNN,...]
+                   [--aji-dir DIR]
                    [--app-version V] [--adopt-from DIR]... [--mirror DIR] [--check]
                    [--progress lines] [--store DIR]
 aji-runtime adopt  --from DIR (and ensure's options)
@@ -86,7 +87,8 @@ Every command takes `--store DIR`.
 
 - **`ensure`** installs what the app pins and writes its ref with exactly those packs. With
   `--aji-dir`, it also writes `aji-runtime.json` beside the app's libaji, which then loads
-  TensorRT from the store. Its `models` key lists the app's model pack folders, for the app
+  TensorRT (`trt`, `trt_builder`, `trtrtx`) and QNN (`qnn`, `qnn_htp`, `qnn_prepare`) from the
+  store. Its `models` key lists the app's model pack folders, for the app
   itself; libaji ignores it. Last, it deletes packs no app uses any more.
   - The index is the shared runtime release's `packs-<platform>.json` (animejanai-inference
     `scripts/runtime_packs.py`, tag `runtime-<n>`), pinned by SHA-256.
@@ -94,6 +96,13 @@ Every command takes `--store DIR`.
     (falling back to PTX). GPUs below compute capability 7.5 (older than the RTX 20 / GTX 16
     series) are skipped, since TensorRT doesn't run on them; with only such GPUs it fails. `trtrtx` takes the TensorRT-RTX runtime; any other value is a pack
     name.
+  - `--want qnn` (Android, the `android-arm64` index) takes Qualcomm's QNN runtime (`qnn-runtime`:
+    libQnnHtp, libQnnSystem) plus the Stub / Skel pack of the device's Hexagon NPU, named by
+    `--htp` (`v75` takes `qnn-htp-v75`; the app finds the architecture itself). Only that
+    architecture's pack is installed; one the index has no pack for is an error. `qnn-prepare`
+    (libQnnHtpPrepare, ~84 MB) is optional: want it by name to build graphs on the device, else
+    only cached graphs run. Each QNN pack carries Qualcomm's license (`QNN_LICENSE.pdf`,
+    `QNN_NOTICE.txt`).
   - A pack is installed when its folder's `.pack.json` lists the index's files (paths, sizes,
     SHA-256s), whatever archive it came in, so a newer runtime release with the same files
     downloads nothing. A pack folder is never replaced: an index with other files under an

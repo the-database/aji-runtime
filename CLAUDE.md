@@ -11,7 +11,8 @@ the-database/animejan.ai.
 
 - `store.rs`: the store layout, locking, refs, gc, `.pack.json`.
 - `index.rs`: the runtime release's index (`packs-<platform>.json`, built by
-  animejanai-inference `scripts/runtime_packs.py`) and pack selection.
+  animejanai-inference `scripts/runtime_packs.py`) and pack selection (`trt` by GPU generation,
+  `qnn` by the `--htp` architecture the app names).
 - `fetch.rs`: downloads and extraction.
 - `nvml.rs`: NVIDIA GPU detection (copied from MangaJaNaiCLI).
 - `lib.rs`: `ensure` / `adopt` / `install` / `unref` (and their `--per-copy` forms), copying packs

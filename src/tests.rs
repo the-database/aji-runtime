@@ -603,6 +603,80 @@ fn select_picks_builders_per_gpu_generation() {
 }
 
 #[test]
+fn select_picks_the_devices_qnn_htp_pack() {
+    let pk = |name: &str, kind: &str| IndexPack {
+        name: name.into(),
+        version: "2.42.0".into(),
+        kind: kind.into(),
+        sm: None,
+        asset: format!("{name}.7z"),
+        url: String::new(),
+        sha256: String::new(),
+        bytes: 1,
+        installed_bytes: 1,
+        files: vec![],
+    };
+    let idx = index_with(vec![
+        pk("qnn-runtime", "qnn"),
+        pk("qnn-htp-v75", "qnn-htp"),
+        pk("qnn-htp-v79", "qnn-htp"),
+        pk("qnn-prepare", "qnn-prepare"),
+    ]);
+    let names = |v: Vec<IndexPack>| v.into_iter().map(|p| p.name).collect::<Vec<_>>();
+    let want = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    // only the device's architecture; prepare only when wanted
+    let got = idx.select_for(&want(&["qnn"]), &[], &want(&["V75"])).unwrap();
+    assert_eq!(names(got), vec!["qnn-runtime", "qnn-htp-v75"]);
+    let got = idx.select_for(&want(&["qnn", "qnn-prepare"]), &[], &want(&["79"])).unwrap();
+    assert_eq!(names(got), vec!["qnn-runtime", "qnn-htp-v79", "qnn-prepare"]);
+    assert!(idx.select(&want(&["qnn"]), &[]).is_err(), "no HTP architecture given");
+    let e = idx.select_for(&want(&["qnn"]), &[], &want(&["v73"])).unwrap_err().to_string();
+    assert!(e.contains("qnn-htp-v73"), "{e}");
+    assert!(idx.select_for(&want(&["qnn"]), &[], &want(&["hexagon"])).is_err());
+    // a qnn-htp pack is taken by kind and name, never another kind's pack of that name
+    let odd = index_with(vec![pk("qnn-runtime", "qnn"), pk("qnn-htp-v75", "models")]);
+    assert!(odd.select_for(&want(&["qnn"]), &[], &want(&["v75"])).is_err());
+    assert!(index_with(vec![]).select_for(&want(&["qnn"]), &[], &want(&["v75"])).is_err(), "no qnn pack");
+    assert_eq!(index::htp_arch(" v81 ").unwrap(), "v81");
+    assert!(index::htp_arch("v7").is_err());
+    assert!(index::htp_arch("sm75").is_err());
+}
+
+#[test]
+fn ensure_writes_the_qnn_packs_into_runtime_json() {
+    let f = fixture("qnn");
+    let exe = app(&f.t, "android");
+    let aji = f.t.path().join("apps/android/lib");
+    std::fs::create_dir_all(&aji).unwrap();
+    let lic: &[u8] = b"license";
+    let rt = make_pack(&f.mirror, "qnn-runtime", "2.42.0", "qnn", None,
+        &[("libQnnHtp.so", b"htp"), ("libQnnSystem.so", b"system"), ("QNN_LICENSE.pdf", lic)]);
+    let v75 = make_pack(&f.mirror, "qnn-htp-v75", "2.42.0", "qnn-htp", None,
+        &[("libQnnHtpV75Stub.so", b"stub"), ("libQnnHtpV75Skel.so", b"skel"), ("QNN_LICENSE.pdf", lic)]);
+    let prep = make_pack(&f.mirror, "qnn-prepare", "2.42.0", "qnn-prepare", None,
+        &[("libQnnHtpPrepare.so", b"prepare"), ("QNN_LICENSE.pdf", lic)]);
+    let mut o = opts("yosh-android", &exe, vec![rt, v75, prep.clone()], &f.mirror);
+    o.aji_dir = Some(aji.clone());
+    assert!(run(&f.store, &o).unwrap().complete);
+    let j = json_of(&aji);
+    let dir = |n: &str| f.store.pack_dir(n, "2.42.0").to_string_lossy().into_owned();
+    assert_eq!(j["qnn"], dir("qnn-runtime").as_str());
+    assert_eq!(j["qnn_htp"], serde_json::json!([dir("qnn-htp-v75")]));
+    assert_eq!(j["qnn_prepare"], dir("qnn-prepare").as_str());
+    assert!(j.get("trt").is_none() && j.get("trt_builder").is_none());
+    assert!(std::path::Path::new(&dir("qnn-htp-v75")).join("libQnnHtpV75Skel.so").is_file());
+    let mut c = opts("yosh-android", &exe, o.packs.clone(), &f.mirror);
+    c.aji_dir = Some(aji.clone());
+    c.check = true;
+    assert!(run(&f.store, &c).unwrap().complete, "a second ensure would change nothing");
+    // without the prepare pack (cached graphs only): the key goes, and gc frees the pack
+    o.packs.retain(|p| p.name != "qnn-prepare");
+    assert!(run(&f.store, &o).unwrap().complete);
+    assert!(json_of(&aji).get("qnn_prepare").is_none());
+    assert!(!f.store.is_complete(&prep.name, &prep.version));
+}
+
+#[test]
 fn index_is_checked_against_its_pin() {
     let idx = index_with(vec![]);
     let bytes = serde_json::to_vec(&idx).unwrap();

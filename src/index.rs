@@ -25,7 +25,8 @@ pub struct IndexPack {
     pub name: String,
     /// The content version: the store folder is packs/<name>/<version>.
     pub version: String,
-    /// trt | trt-builder | trtrtx | models | private (not for the store: apps keep it themselves)
+    /// trt | trt-builder | trtrtx | qnn | qnn-htp | qnn-prepare | models | private (not for the
+    /// store: apps keep it themselves). A qnn-htp pack is named `qnn-htp-<arch>` ("qnn-htp-v75").
     pub kind: String,
     /// trt-builder packs: the GPU generation ("sm120") or "ptx", the fallback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -45,9 +46,27 @@ impl IndexPack {
     }
 }
 
-/// The current platform's name in the index ("windows-x64" / "linux-x64").
+/// The current platform's name in the index ("windows-x64" / "linux-x64" / "android-arm64").
 pub fn platform() -> &'static str {
-    if cfg!(windows) { "windows-x64" } else { "linux-x64" }
+    if cfg!(windows) {
+        "windows-x64"
+    } else if cfg!(target_os = "android") {
+        "android-arm64"
+    } else {
+        "linux-x64"
+    }
+}
+
+/// A Hexagon NPU (HTP) architecture as `--htp` takes it ("v75", "V75" or "75"), in the form
+/// qnn-htp pack names use ("v75").
+pub fn htp_arch(s: &str) -> Result<String> {
+    let t = s.trim();
+    let d = t.strip_prefix(['v', 'V']).unwrap_or(t);
+    if d.len() >= 2 && d.chars().all(|c| c.is_ascii_digit()) {
+        Ok(format!("v{d}"))
+    } else {
+        Err(err(format!("{s:?} is not an HTP architecture (vNN, e.g. v75)")))
+    }
 }
 
 impl Index {
@@ -88,13 +107,22 @@ impl Index {
         self.packs.iter().find(|p| p.name == name)
     }
 
+    /// [`Index::select_for`] without a Hexagon NPU.
+    pub fn select(&self, wants: &[String], gpus: &[Gpu]) -> Result<Vec<IndexPack>> {
+        self.select_for(wants, gpus, &[])
+    }
+
     /// The store packs for `wants`, in install order, without duplicates:
     /// - `trt`: the TensorRT runtime and the builder resources for each GPU generation in `gpus`
     ///   (its own pack, else the PTX fallback). GPUs below [`crate::nvml::TRT_MIN_COMPUTE`] are
     ///   left out, and an error if no other GPU is there;
     /// - `trtrtx`: the TensorRT-RTX runtime;
+    /// - `qnn`: the QNN runtime (Android) and the Stub / Skel pack `qnn-htp-<arch>` for each HTP
+    ///   architecture in `htp` ("v75", see [`htp_arch`]): only the device's. An error without
+    ///   `htp` or when the index has no pack for one. `qnn-prepare` (finalizing graphs on the
+    ///   device; without it only cached graphs run) is wanted by name;
     /// - anything else: the pack of that name (models-..., or a builder pack by name).
-    pub fn select(&self, wants: &[String], gpus: &[Gpu]) -> Result<Vec<IndexPack>> {
+    pub fn select_for(&self, wants: &[String], gpus: &[Gpu], htp: &[String]) -> Result<Vec<IndexPack>> {
         let mut out: Vec<IndexPack> = Vec::new();
         let add = |p: &IndexPack, out: &mut Vec<IndexPack>| -> Result<()> {
             if p.kind == "private" {
@@ -131,6 +159,22 @@ impl Index {
                     }
                 }
                 "trtrtx" => add(need("trtrtx")?, &mut out)?,
+                "qnn" => {
+                    add(need("qnn")?, &mut out)?;
+                    if htp.is_empty() {
+                        return Err(err("the QNN runtime needs the device's HTP architecture (--htp v75)"));
+                    }
+                    for a in htp {
+                        let a = htp_arch(a)?;
+                        let name = format!("qnn-htp-{a}");
+                        let p = self
+                            .packs
+                            .iter()
+                            .find(|p| p.kind == "qnn-htp" && p.name == name)
+                            .ok_or_else(|| err(format!("the runtime index has no QNN pack for HTP {a} ({name})")))?;
+                        add(p, &mut out)?;
+                    }
+                }
                 name => add(self.pack(name).ok_or_else(|| err(format!("the runtime index has no pack {name}")))?, &mut out)?,
             }
         }
