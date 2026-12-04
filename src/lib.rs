@@ -1,7 +1,7 @@
 //! aji-runtime: the per-user store of runtime and model packs that libaji apps share.
 //!
 //! Each pack (a TensorRT runtime, one GPU generation's builder resources, the TensorRT-RTX
-//! runtime, a model set) is installed once per user at an exact version, and every installed app
+//! runtime, the QNN runtime and one Hexagon NPU architecture's libraries, a model set) is installed once per user at an exact version, and every installed app
 //! records the packs it uses in its own ref. A pack is deleted when no installed app lists it.
 //! Design: plans/shared-runtime-packs.md in the-database/animejan.ai; layout and rules: [`store`].
 //!
@@ -542,7 +542,8 @@ pub fn adoptable(p: &IndexPack, from: &[PathBuf]) -> Option<Vec<PathBuf>> {
 }
 
 /// aji-runtime.json beside libaji (animejanai-inference `core/runtime_packs.h`): the TensorRT,
-/// builder-resource and TensorRT-RTX pack folders to load from, and the app's model pack folders.
+/// builder-resource, TensorRT-RTX and QNN pack folders to load from, and the app's model pack
+/// folders.
 /// A relative folder (relative mode) is relative to the file's folder.
 pub fn aji_runtime_json(packs: &[(IndexPack, PathBuf)]) -> serde_json::Value {
     let kinds: Vec<(&str, &Path)> = packs.iter().map(|(p, d)| (p.kind.as_str(), d.as_path())).collect();
@@ -562,6 +563,18 @@ pub fn runtime_json_of_kinds(packs: &[(&str, &Path)]) -> serde_json::Value {
     }
     if let Some((_, d)) = packs.iter().find(|(k, _)| *k == "trtrtx") {
         v["trtrtx"] = s(d);
+    }
+    // Android (aji_qnn): libQnnHtp + libQnnSystem, the HTP architecture's Stub and Skel (an array,
+    // as trt_builder), and libQnnHtpPrepare.
+    if let Some((_, d)) = packs.iter().find(|(k, _)| *k == "qnn") {
+        v["qnn"] = s(d);
+    }
+    let htp: Vec<serde_json::Value> = packs.iter().filter(|(k, _)| *k == "qnn-htp").map(|(_, d)| s(d)).collect();
+    if !htp.is_empty() {
+        v["qnn_htp"] = serde_json::Value::Array(htp);
+    }
+    if let Some((_, d)) = packs.iter().find(|(k, _)| *k == "qnn-prepare") {
+        v["qnn_prepare"] = s(d);
     }
     // For the app, not libaji (which skips keys it doesn't know): its model pack folders, so an app
     // that only knows its libaji folder (yosh's add-on) finds the models too.

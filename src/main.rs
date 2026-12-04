@@ -2,7 +2,8 @@
 //!
 //! ```text
 //! aji-runtime ensure --app-id ID [--per-copy] --app-path EXE --index URL|FILE --index-sha256 HEX
-//!                    [--want trt,trtrtx,PACK...] [--gpus auto|none|smNN,...] [--aji-dir DIR]
+//!                    [--want trt,trtrtx,qnn,PACK...] [--gpus auto|none|smNN,...] [--htp vNN,...]
+//!                    [--aji-dir DIR]
 //!                    [--app-version V] [--adopt-from DIR]... [--mirror DIR] [--check]
 //!                    [--progress lines] [--store DIR]
 //! aji-runtime adopt  --from DIR ...ensure's options      (ensure, taking matching old files first)
@@ -39,7 +40,8 @@ use aji_runtime::{EnsureOptions, Event, Index, PlanState};
 
 const USAGE: &str = "usage:
   aji-runtime ensure --app-id ID [--per-copy] --app-path EXE --index URL|FILE --index-sha256 HEX
-                     [--want trt,trtrtx,PACK...] [--gpus auto|none|smNN,...] [--aji-dir DIR]
+                     [--want trt,trtrtx,qnn,PACK...] [--gpus auto|none|smNN,...] [--htp vNN,...]
+                     [--aji-dir DIR]
                      [--app-version V] [--adopt-from DIR]... [--mirror DIR] [--check]
                      [--progress lines] [--store DIR]
   aji-runtime adopt  --from DIR (and ensure's options)
@@ -68,6 +70,7 @@ struct Args {
     index_sha256: Option<String>,
     want: Vec<String>,
     gpus: String,
+    htp: Vec<String>,
     aji_dir: Option<PathBuf>,
     adopt_from: Vec<PathBuf>,
     mirror: Option<PathBuf>,
@@ -94,6 +97,11 @@ fn parse() -> Result<Args, String> {
             "--index-sha256" => a.index_sha256 = Some(val()?),
             "--want" => a.want.extend(val()?.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from)),
             "--gpus" => a.gpus = val()?,
+            "--htp" => {
+                for s in val()?.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    a.htp.push(aji_runtime::index::htp_arch(s).map_err(|e| format!("--htp: {e}"))?);
+                }
+            }
             "--aji-dir" => a.aji_dir = Some(PathBuf::from(val()?)),
             "--adopt-from" | "--from" => a.adopt_from.push(PathBuf::from(val()?)),
             "--mirror" => a.mirror = Some(PathBuf::from(val()?)),
@@ -178,7 +186,7 @@ fn ensure(a: &Args) -> Result<(), String> {
         eprintln!("GPU: {} (compute {}.{}{old})", g.name, g.major, g.minor);
     }
     let want = if a.want.is_empty() { vec!["trt".to_string()] } else { a.want.clone() };
-    let packs = index.select(&want, &gpus).map_err(|e| e.to_string())?;
+    let packs = index.select_for(&want, &gpus, &a.htp).map_err(|e| e.to_string())?;
     // a check creates nothing (not even an empty store) and takes no lock
     let res = resolved(a)?;
     let store = if a.check { res.open_read_only() } else { res.open() }.map_err(|e| e.to_string())?;
